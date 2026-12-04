@@ -1,0 +1,19 @@
+﻿# 运行时数据（含你的索引、缩略图、设置、日志）
+data/
+models/*.onnx
+models/*.json
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# 系统
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# 临时
+*.log
+*.bak

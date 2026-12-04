@@ -1,0 +1,6 @@
+﻿numpy>=1.26
+pillow>=10.0
+pymupdf>=1.24
+psd-tools>=1.9
+onnxruntime>=1.17
+pillow-heif>=0.15
