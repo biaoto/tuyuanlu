@@ -405,15 +405,21 @@ function pollUntilActive() {
 }
 
 /* ---------------- 设置页 ---------------- */
-/* 把时间戳格式化成"多久以前" */
+/* 把时间戳格式化成"多久以前"（按日历日判断今天/昨天，不是按 24 小时） */
 function timeAgo(ts) {
   if (!ts) return "—";
+  const t = Number(ts) * 1000;
   const diff = Date.now() / 1000 - Number(ts);
   if (diff < 60) return "刚刚";
   if (diff < 3600) return Math.floor(diff / 60) + " 分钟前";
-  const d = new Date(Number(ts) * 1000);
+
+  const d = new Date(t);
   const hm = String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
-  if (diff < 86400) return "今天 " + hm;
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const yesterday = new Date(today.getTime() - 86400000);
+  if (d >= today) return "今天 " + hm;
+  if (d >= yesterday) return "昨天 " + hm;
   const md = String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
   return md + " " + hm;
 }
@@ -595,11 +601,28 @@ function bind() {
     API().minimize();
   };
   $("#btnClose").onclick = () => {
-    if (window.__isBrowserMode) { window.close(); return; }
     const mode = (S.state && S.state.close_mode) || "ask";
-    if (mode === "ask") window.showCloseDialog();
-    else API().close_action(mode);
+    if (mode === "ask") {
+      window.showCloseDialog();
+      return;
+    }
+    if (window.__isBrowserMode) {
+      S.allowClose = true;
+      window.close();
+      return;
+    }
+    API().close_action(mode);
   };
+
+  // 直接点窗口右上角的 ✕（浏览器原生按钮）时的兜底：设成"每次询问"就拦一下
+  window.addEventListener("beforeunload", (e) => {
+    if (S.allowClose) return;
+    const mode = (S.state && S.state.close_mode) || "ask";
+    if (mode === "quit") return;
+    e.preventDefault();
+    e.returnValue = "";
+    return "";
+  });
   $("#btnSearch").onclick = () => (S.query ? runImageSearch(S.query) : runTextSearch());
   $("#btnClear").onclick = () => {
     clearQuery();
@@ -899,6 +922,7 @@ function bind() {
       const act = btn.dataset.act;
       if (window.__isBrowserMode) {
         if ($("#chkRemember").checked) await API().set_close_mode(act);
+        S.allowClose = true;
         window.close();
         return;
       }
@@ -976,11 +1000,25 @@ function boot() {
     }
   });
   if (window.__isBrowserMode) {
-    // 浏览器模式下窗口按钮由系统提供，隐藏自绘的
+    // 浏览器窗口的最小化交给系统；关闭按钮保留自绘的，才能走"每次询问"
     const min = document.getElementById("btnMin");
-    const cls = document.getElementById("btnClose");
     if (min) min.style.display = "none";
-    if (cls) cls.style.display = "none";
+    // 没有托盘，"最小化到托盘"这个选项不该出现
+    const sel = document.querySelector("#selCloseMode");
+    if (sel) {
+      const trayOpt = Array.from(sel.options).find((o) => o.value === "tray");
+      if (trayOpt) trayOpt.remove();
+      if (sel.value === "tray") sel.value = "ask";
+    }
+    const trayBtn = document.querySelector('#closeBackdrop .opt[data-act="tray"]');
+    if (trayBtn) trayBtn.style.display = "none";
+    const quitBtn = document.querySelector('#closeBackdrop .opt[data-act="quit"]');
+    if (quitBtn) {
+      quitBtn.textContent = "退出图源录";
+      quitBtn.insertAdjacentHTML("beforeend", "<span>停止后台扫描；下次打开继续</span>");
+    }
+    const dlgText = document.querySelector("#closeBackdrop .dialog p");
+    if (dlgText) dlgText.textContent = "关闭后后台建库也会停止。未完成的进度下次打开图源录会接着跑。";
   }
   renderResults();
   loadState();
