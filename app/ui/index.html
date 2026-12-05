@@ -421,18 +421,17 @@
     background: #3f5f8f; box-shadow: 0 3px 0 #3f5f8f, 0 6px 0 #3f5f8f;
   }
   @keyframes sa-sweep { from { top: -2px; } to { top: 100%; } }
-  /* 建库进度条（只显示进度，不显示百分比） */
+  /* 建库进度条：橙色轨道 + 蓝色进度，两端圆角（只给视觉，不显示百分比） */
   .prog {
-    display: inline-block; width: 96px; height: 6px; border-radius: 4px;
-    background: #22272e; overflow: hidden; vertical-align: middle;
+    display: inline-block; width: 240px; height: 8px; border-radius: 999px;
+    background: linear-gradient(90deg, #e8981c, #f5b53f);
+    overflow: hidden; vertical-align: middle;
   }
   .prog > i {
-    display: block; height: 100%; border-radius: 4px;
-    background: linear-gradient(90deg, #4b7fe0, #6ea8fe);
+    display: block; height: 100%; border-radius: 999px; min-width: 2px;
+    background: linear-gradient(90deg, #2196d4, #2ea8e6);
     transition: width .35s ease;
   }
-  /* 未建完的用橙色，完成的保持蓝色 */
-  .prog:not(.done) > i { background: linear-gradient(90deg, #d08a1e, #f0b455); }
   td.status-cell { white-space: nowrap; }
 </style>
 </head>
@@ -660,7 +659,7 @@
 
 <div class="toast" id="toast"></div>
 
-<script src="bridge.js?v=1796433049"></script>
-<script src="app.js?v=1796433049"></script>
+<script src="bridge.js?v=1796433184"></script>
+<script src="app.js?v=1796433184"></script>
 </body>
 </html>
