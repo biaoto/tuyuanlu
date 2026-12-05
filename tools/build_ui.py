@@ -79,6 +79,16 @@ OVERRIDE = """
     transition: width .35s ease;
   }
   td.status-cell { white-space: nowrap; }
+  /* 结果卡上的文字命中提示 */
+  .mt {
+    margin-top: 4px; font-size: 10px; color: #7f8b99; white-space: nowrap;
+    overflow: hidden; text-overflow: ellipsis;
+  }
+  .mt .mk {
+    display: inline-block; margin-right: 5px; padding: 0 4px; border-radius: 3px;
+    font-size: 9px; line-height: 14px; color: #d5e4ff;
+    background: rgba(110,168,254,.18); border: 1px solid rgba(110,168,254,.35);
+  }
 </style>
 """
 

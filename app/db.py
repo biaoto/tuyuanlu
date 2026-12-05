@@ -38,7 +38,26 @@ CREATE INDEX IF NOT EXISTS idx_page_doc ON pages(doc_id);
 CREATE INDEX IF NOT EXISTS idx_page_vec ON pages(vec_row);
 
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
+
+-- 文字索引：中文按单字切分建短语，支持任意长度的子串搜索
+CREATE VIRTUAL TABLE IF NOT EXISTS fts_name USING fts5(
+    doc_id UNINDEXED, seg, tokenize="unicode61 remove_diacritics 2");
+CREATE VIRTUAL TABLE IF NOT EXISTS fts_text USING fts5(
+    page_id UNINDEXED, doc_id UNINDEXED, seg, tokenize="unicode61 remove_diacritics 2");
+CREATE VIRTUAL TABLE IF NOT EXISTS fts_layer USING fts5(
+    doc_id UNINDEXED, seg, tokenize="unicode61 remove_diacritics 2");
+
+CREATE TABLE IF NOT EXISTS text_excerpt (
+    page_id TEXT PRIMARY KEY, doc_id INTEGER NOT NULL, excerpt TEXT);
 """
+
+
+def _migrate(con):
+    """给老库补列。"""
+    cols = {r[1] for r in con.execute("PRAGMA table_info(docs)")}
+    if "text_state" not in cols:
+        con.execute("ALTER TABLE docs ADD COLUMN text_state INTEGER NOT NULL DEFAULT 0")
+    con.commit()
 
 
 def connect(path: Path = None) -> sqlite3.Connection:
@@ -50,6 +69,7 @@ def connect(path: Path = None) -> sqlite3.Connection:
     con.execute("PRAGMA temp_store=MEMORY")
     con.execute("PRAGMA cache_size=-65536")
     con.executescript(SCHEMA)
+    _migrate(con)
     return con
 
 

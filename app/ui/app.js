@@ -247,7 +247,8 @@ async function runImageSearch(dataUrl) {
   S.active = -1;
   renderResults();
   const t0 = performance.now();
-  const r = await API().search_image(dataUrl, S.scope, S.fmt, 60, S.minScore);
+  const r = await API().search_image(dataUrl, S.scope, S.fmt, 60, S.minScore,
+    ($("#qtext").value || "").trim());
   S.busy = false;
   if (r.error) {
     toast("搜索失败：" + r.error);
@@ -267,10 +268,10 @@ async function runTextSearch() {
   if (!q) return toast("输入点关键词，或直接粘贴截图");
   S.busy = true;
   renderResults();
-  const r = await API().search_text(q, S.scope, S.fmt, 24);
+  const r = await API().search_text(q, S.scope, S.fmt, 60);
   S.busy = false;
   S.results = r.results || [];
-  S.lastMeta = { candidates: r.candidates, ms: 0 };
+  S.lastMeta = { candidates: r.candidates, ms: 0, text: true };
   renderResults();
 }
 
@@ -278,6 +279,9 @@ async function runTextSearch() {
 function cardHTML(a, i) {
   const cls = a.score == null ? "" : a.score >= 0.86 ? "hi" : a.score >= 0.68 ? "mid" : "";
   const label = a.pages > 1 ? `${a.ext} · P${a.page + 1}` : a.ext;
+  const mt = a.match
+    ? `<div class="mt"><span class="mk">${esc(a.match.kind)}</span>${esc(a.match.snippet || "")}</div>`
+    : "";
   return `<div class="card ${S.active === i ? "active" : ""}" data-i="${i}" title="${esc(a.path)}">
     <div class="media">
       <div class="thumb" data-path="${esc(a.path)}" data-page="${a.page}">
@@ -295,6 +299,7 @@ function cardHTML(a, i) {
     <div class="meta">
       <div class="nm">${esc(a.name)}</div>
       <div class="pth">${esc(a.dir)}</div>
+      ${mt}
     </div>
   </div>`;
 }
@@ -346,12 +351,24 @@ function renderResults() {
   const m = S.lastMeta || {};
   const cur = S.scope === "all" ? "全部索引" : S.scope;
   const pctTh = Math.round(S.minScore * 100);
-  bar.innerHTML = `<span>找到 <b>${S.results.length}</b> 个候选</span>
-    <span style="color:#333a44">·</span><span>${esc(cur)}</span>
-    <span style="color:#333a44">·</span><span>相似度 ≥ ${pctTh}%（${(m.above || 0).toLocaleString()} 条达标）</span>
-    <span style="color:#333a44">·</span><span>候选池 ${(m.candidates || 0).toLocaleString()}</span>
-    <span style="color:#333a44">·</span><span>耗时 ${m.ms || 0} ms</span>
-    <div class="r"><span>结果只做排序参考，双击打开确认</span></div>`;
+  if (m.text) {
+    bar.innerHTML = `<span>关键词命中 <b>${S.results.length}</b> 个</span>
+      <span style="color:#333a44">·</span><span>${esc(cur)}</span>
+      <span style="color:#333a44">·</span><span>候选池 ${(m.candidates || 0).toLocaleString()}</span>
+      <div class="r"><span>文件名 / 正文 / 图层名，支持中文子串</span></div>`;
+  } else if (m.fused) {
+    bar.innerHTML = `<span>图文融合 <b>${S.results.length}</b> 个候选</span>
+      <span style="color:#333a44">·</span><span>${esc(cur)}</span>
+      <span style="color:#333a44">·</span><span>视觉 60% + 文字 40%</span>
+      <div class="r"><span>带「正文/图层」标记的是文字命中</span></div>`;
+  } else {
+    bar.innerHTML = `<span>找到 <b>${S.results.length}</b> 个候选</span>
+      <span style="color:#333a44">·</span><span>${esc(cur)}</span>
+      <span style="color:#333a44">·</span><span>相似度 ≥ ${pctTh}%（${(m.above || 0).toLocaleString()} 条达标）</span>
+      <span style="color:#333a44">·</span><span>候选池 ${(m.candidates || 0).toLocaleString()}</span>
+      <span style="color:#333a44">·</span><span>耗时 ${m.ms || 0} ms</span>
+      <div class="r"><span>结果只做排序参考，双击打开确认</span></div>`;
+  }
   loadThumbs();
 }
 
@@ -375,24 +392,61 @@ function loadThumbs() {
 
 let scanTimer = null;
 
-/* 立刻拉一次扫描状态，再决定要不要持续轮询 */
-async function pollScan() {
+/* 文字索引的按钮与状态 */
+function renderTextControls(tj, s) {
+  const btn = $("#btnTextIndex");
+  const el = $("#textIndexState");
+  if (!btn || !el) return;
+  const st = tj ? tj.state : "idle";
+  if (st === "running") {
+    btn.textContent = "暂停";
+    btn.dataset.act = "pause";
+    el.textContent = `建文字索引 ${tj.done.toLocaleString()} / ${tj.total.toLocaleString()} · ${tj.rate} 文件/s`;
+  } else if (st === "paused") {
+    btn.textContent = "继续";
+    btn.dataset.act = "resume";
+    el.textContent = `已暂停 · ${tj.done.toLocaleString()} / ${tj.total.toLocaleString()}`;
+  } else {
+    btn.textContent = "建文字索引";
+    btn.dataset.act = "start";
+    if (st === "done") el.textContent = `完成 · ${tj.with_text.toLocaleString()} 个文件有文字`;
+    else if (st === "error") el.textContent = `出错：${tj.error}`;
+    else {
+      const done = (s && s.text_docs) || 0;
+      const all = (s && s.ok) || 0;
+      el.textContent = done === 0 ? "未建立" : `已建 ${done.toLocaleString()} / ${all.toLocaleString()}`;
+    }
+  }
+}
+
+/* 立刻拉一次两个任务的状态 */
+async function pollJobs() {
   try {
-    const st = await API().index_status();
-    renderScanControls(st);
-    if (st.state === "running" || st.state === "paused") pollUntilActive();
+    const ij = await API().index_status();
+    renderScanControls(ij);
+    const tj = await API().text_index_status();
+    renderTextControls(tj, S.state || {});
+    const active = ["running", "paused"].includes(ij.state)
+      || ["running", "paused"].includes(tj.state);
+    if (active) pollUntilActive();
     else loadState();
   } catch (e) { /* ignore */ }
 }
 
-/* 扫描中每 1.5 秒刷新进度，结束后停掉轮询 */
+async function pollScan() { await pollJobs(); }
+
+/* 有任务在跑时每 1.5 秒刷新，全部结束就停 */
 function pollUntilActive() {
   if (scanTimer) return;
   scanTimer = setInterval(async () => {
     try {
-      const st = await API().index_status();
-      renderScanControls(st);
-      if (st.state !== "running" && st.state !== "paused") {
+      const ij = await API().index_status();
+      renderScanControls(ij);
+      const tj = await API().text_index_status();
+      renderTextControls(tj, S.state || {});
+      const active = ["running", "paused"].includes(ij.state)
+        || ["running", "paused"].includes(tj.state);
+      if (!active) {
         clearInterval(scanTimer);
         scanTimer = null;
         loadState();
@@ -473,6 +527,7 @@ function renderSettings(s) {
   syncSettingsControls(s.settings || s, s.roots);
   renderExcludes((s.settings || s).exclude);
   renderScanControls(s.index_job);
+  renderTextControls(s.text_job, s);
   syncToggles(s.settings || s);
 }
 
@@ -772,6 +827,11 @@ function bind() {
   if ($("#scanText") && !$("#newIdxPath")) {
     $("#scanText").closest(".row").insertAdjacentHTML("afterend", `
       <div class="row" style="border-top:1px solid rgba(255,255,255,.05);margin-top:6px;padding-top:12px">
+        <span class="k">文字索引</span>
+        <button class="mini-btn" id="btnTextIndex">建文字索引</button>
+        <span class="v" id="textIndexState">未建立</span>
+      </div>
+      <div class="row">
         <span class="k">索引位置</span><span class="v" id="idxPath">—</span>
       </div>
       <div class="row">
@@ -784,6 +844,17 @@ function bind() {
         <button class="mini-btn" id="btnClean">清理缩略图缓存</button>
         <button class="mini-btn" id="btnOpenDir">打开索引目录</button>
       </div>`);
+
+    $("#btnTextIndex").onclick = async () => {
+      const btn = $("#btnTextIndex");
+      const act = btn.dataset.act || "start";
+      const r = act === "pause" ? await API().text_index_pause()
+        : act === "resume" ? await API().text_index_resume()
+          : await API().text_index_start(6);
+      if (r && r.error) toast(r.error);
+      pollJobs();
+      pollUntilActive();
+    };
 
     $("#btnClean").onclick = async () => {
       const r = await API().clear_thumbs();
@@ -937,6 +1008,7 @@ function bind() {
       if (window.__isBrowserMode) {
         if ($("#chkRemember").checked) await API().set_close_mode(act);
         S.allowClose = true;
+        try { await API().quit(); } catch (_) { /* 忽略 */ }
         window.close();
         return;
       }

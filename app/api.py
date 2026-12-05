@@ -11,10 +11,11 @@ import sys
 import numpy as np
 from PIL import Image
 
-from . import config, db, extract
+from . import config, db, extract, textindex
 from .embed import Embedder
 from .cli import load_vectors
 from .scanner import JOB
+from .textjob import TJOB
 
 APP_NAME = "图源录"
 SETTINGS = config.DATA / "settings.json"
@@ -147,22 +148,30 @@ class Api:
         self.window = None
         self.tray = None
         self._closing = False
+        import threading
+        self._quit = threading.Event()
 
     # ---------------- 基础状态 ----------------
     def state(self):
         con = db.connect()
         s = db.stats(con)
+        con_text_docs = con.execute(
+            "SELECT COUNT(*) FROM docs WHERE status='ok' AND text_state!=0").fetchone()[0]
         roots = []
         for r in self.settings["roots"]:
             n, total_bytes = con.execute(
                 "SELECT COUNT(*), COALESCE(SUM(size),0) FROM docs WHERE path LIKE ?",
                 (r + "%",)).fetchone()
             okn = con.execute("SELECT COUNT(*) FROM docs WHERE status='ok' AND path LIKE ?", (r + "%",)).fetchone()[0]
+            txt = con.execute(
+                "SELECT COUNT(*) FROM docs WHERE status='ok' AND text_state!=0 AND path LIKE ?",
+                (r + "%",)).fetchone()[0]
             drive = os.path.splitdrive(r)[0] or r[:2]
             if drive not in _disk_cache:
                 _disk_cache[drive] = _query_disk(drive)
             last = db.get_meta(con, f"scan:{r}")
             roots.append({"path": r, "label": r, "files": n, "indexed": okn,
+                          "text_indexed": txt,
                           "bytes": int(total_bytes or 0),
                           "disk": _disk_cache[drive],
                           "last_scan": float(last) if last else None})
@@ -180,6 +189,8 @@ class Api:
             "version": "0.1.0",
             "settings": self.settings,
             "index_job": JOB.status(),
+            "text_job": TJOB.status(),
+            "text_docs": con_text_docs,
             "index_dir": str(config.INDEX_DIR),
         }
 
@@ -322,37 +333,140 @@ class Api:
         return {"results": out, "candidates": len(rows), "ms": round(ms),
                 "above": int(len(keep)), "threshold": min_score}
 
-    def search_image(self, data_url, scope="all", fmt="全部", top=24, min_score=0.0):
+    def search_image(self, data_url, scope="all", fmt="全部", top=24, min_score=0.0, text=""):
         try:
             b64 = data_url.split(",", 1)[-1]
             img = Image.open(io.BytesIO(base64.b64decode(b64)))
             img.load()
             q = _emb_get().encode([img])[0]
-            return self._query(q, scope, fmt, top, min_score)
+            res = self._query(q, scope, fmt, top, min_score)
+            if not (text and str(text).strip()):
+                return res
+            return self._fuse_text(res, text, scope, fmt, top)
         except Exception as e:  # noqa: BLE001
             return {"error": f"{type(e).__name__}: {e}"}
 
-    def search_text(self, q, scope="all", fmt="全部", top=24):
-        """按文件名/路径检索，向量取该文件自己的向量占位排序。"""
+    def _fuse_text(self, res, text, scope, fmt, top):
+        """图文融合：视觉 0.6 + 文字 0.4。"""
+        hits = self._text_hits(text, scope)
+        if not hits:
+            return res
         con = db.connect()
-        like = f"%{q}%"
-        rows = con.execute(
-            "SELECT path FROM docs WHERE path LIKE ? "
-            "AND (path LIKE ? OR path LIKE ?) LIMIT 200",
-            (scope + "%" if scope not in (None, "", "all") else "%", like, like),
-        ).fetchall()
-        con.close()
-        out = []
-        for (p,) in rows[:top]:
-            ext = os.path.splitext(p)[1].lower()
-            if fmt and fmt != "全部" and ext not in FMT_MAP.get(fmt, []):
+        merged = {}
+        for r in res.get("results", []):
+            merged[r["path"]] = dict(r, visual=float(r.get("score") or 0.0),
+                                     text_score=0.0, match=None)
+        for doc_id, h in hits.items():
+            row = con.execute("SELECT path, pages FROM docs WHERE id=?", (doc_id,)).fetchone()
+            if not row:
                 continue
+            path, pages = row
+            ext = os.path.splitext(path)[1].lower()
+            if fmt and fmt not in ("全部", "all") and ext not in FMT_MAP.get(fmt, []):
+                continue
+            item = merged.get(path)
+            if item is None:
+                item = {"path": path, "name": os.path.basename(path),
+                        "dir": os.path.dirname(path), "ext": ext.lstrip(".").upper(),
+                        "page": 0, "pages": pages or 1, "w": None, "h": None,
+                        "visual": 0.0, "text_score": 0.0, "match": None}
+                merged[path] = item
+            item["text_score"] = h["score"]
+            item["match"] = {"kind": h["kind"], "snippet": h["snippet"]}
+        con.close()
+
+        out = []
+        for it in merged.values():
+            score = 0.6 * it["visual"] + 0.4 * it["text_score"]
+            if it["visual"] == 0 and it["text_score"] >= 0.9:
+                score = max(score, 0.55)
+            if it["visual"] < 0.3 and it["text_score"] == 0:
+                continue
+            it["score"] = round(score, 4)
+            it.pop("visual", None)
+            it.pop("text_score", None)
+            out.append(it)
+        out.sort(key=lambda r: -r["score"])
+        return {"results": out[:top], "candidates": len(out),
+                "ms": res.get("ms", 0), "above": len(out),
+                "threshold": 0, "fused": True}
+
+    # ---------------- 文字检索 ----------------
+    def _text_hits(self, q, scope=None, limit=400):
+        """在文件名 / 正文 / 图层名里找，返回 {doc_id: {score, kind, snippet}}。"""
+        match = textindex.build_match(q)
+        if not match:
+            return {}
+        con = db.connect()
+        where, args = [], []
+        if scope and scope not in ("", "all"):
+            where.append("d.path LIKE ?")
+            args.append(scope + "%")
+        cond = (" AND " + where[0]) if where else ""
+        hits = {}
+
+        def push(doc_id, rank, kind, snippet):
+            score = max(0.35, 0.95 - rank * 0.02)
+            cur = hits.get(doc_id)
+            if cur is None or score > cur["score"]:
+                hits[doc_id] = {"score": score, "kind": kind, "snippet": snippet}
+
+        try:
+            rows = con.execute(
+                "SELECT f.doc_id FROM fts_name f JOIN docs d ON d.id=f.doc_id "
+                f"WHERE fts_name MATCH ?{cond} ORDER BY rank LIMIT 120",
+                [match] + args).fetchall()
+            for i, (doc_id,) in enumerate(rows):
+                push(doc_id, i, "文件名", "")
+
+            rows = con.execute(
+                "SELECT t.doc_id, MIN(t.page_id) AS pid FROM fts_text t "
+                "JOIN docs d ON d.id=t.doc_id "
+                f"WHERE fts_text MATCH ?{cond} GROUP BY t.doc_id ORDER BY rank LIMIT 200",
+                [match] + args).fetchall()
+            for i, (doc_id, pid) in enumerate(rows):
+                ex = con.execute("SELECT excerpt FROM text_excerpt WHERE page_id=?",
+                                 (pid,)).fetchone()
+                push(doc_id, i, "正文", (ex[0] if ex else ""))
+
+            rows = con.execute(
+                "SELECT DISTINCT l.doc_id FROM fts_layer l JOIN docs d ON d.id=l.doc_id "
+                f"WHERE fts_layer MATCH ?{cond} LIMIT 120",
+                [match] + args).fetchall()
+            for i, (doc_id,) in enumerate(rows):
+                push(doc_id, i, "图层", "")
+        finally:
+            con.close()
+        return hits
+
+    def search_text(self, q, scope="all", fmt="全部", top=60, min_score=0.0):
+        """纯文字检索（文件名 + PDF/AI 正文 + PSD 图层名）。"""
+        hits = self._text_hits(q, scope)
+        if not hits:
+            return {"results": [], "candidates": 0, "ms": 0, "text": True}
+        con = db.connect()
+        ids = list(hits.keys())
+        out = []
+        for doc_id in ids:
+            row = con.execute("SELECT path, pages FROM docs WHERE id=?", (doc_id,)).fetchone()
+            if not row:
+                continue
+            path, pages = row
+            ext = os.path.splitext(path)[1].lower()
+            if fmt and fmt not in ("全部", "all") and ext not in FMT_MAP.get(fmt, []):
+                continue
+            h = hits[doc_id]
             out.append({
-                "path": p, "name": os.path.basename(p), "dir": os.path.dirname(p),
-                "ext": ext.lstrip(".").upper(), "page": 0, "pages": 1,
-                "w": None, "h": None, "score": None,
+                "path": path, "name": os.path.basename(path), "dir": os.path.dirname(path),
+                "ext": ext.lstrip(".").upper(), "page": 0, "pages": pages or 1,
+                "w": None, "h": None, "score": round(h["score"], 4),
+                "match": {"kind": h["kind"], "snippet": h["snippet"]},
             })
-        return {"results": out, "candidates": len(rows), "ms": 0, "text": True}
+        con.close()
+        out.sort(key=lambda r: -r["score"])
+        total = len(out)
+        return {"results": out[:top], "candidates": total, "ms": 0, "text": True,
+                "above": total, "threshold": min_score}
 
     def thumb(self, path, page=0):
         try:
@@ -576,6 +690,29 @@ class Api:
         except Exception as e:  # noqa: BLE001
             return {"error": f"写注册表失败：{e}"}
 
+    # ---------------- 文字索引任务 ----------------
+    def text_index_start(self, workers=6):
+        return TJOB.start(workers)
+
+    def text_index_pause(self):
+        return TJOB.pause()
+
+    def text_index_resume(self):
+        return TJOB.resume()
+
+    def text_index_stop(self):
+        return TJOB.stop()
+
+    def text_index_status(self):
+        st = TJOB.status()
+        con = db.connect()
+        st["ok_docs"] = con.execute(
+            "SELECT COUNT(*) FROM docs WHERE status='ok'").fetchone()[0]
+        st["text_docs"] = con.execute(
+            "SELECT COUNT(*) FROM docs WHERE status='ok' AND text_state!=0").fetchone()[0]
+        con.close()
+        return st
+
     # ---------------- 窗口控制 ----------------
     def minimize(self):
         try:
@@ -595,9 +732,15 @@ class Api:
 
     def quit(self):
         self._closing = True
+        self._quit.set()
         try:
             if self.tray:
                 self.tray.stop()
         except Exception:
             pass
-        self.window.destroy()
+        try:
+            if self.window:
+                self.window.destroy()
+        except Exception:
+            pass
+        return {"ok": True}
