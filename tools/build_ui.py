@@ -1,14 +1,12 @@
 """从设计原型生成桌面端页面：去掉演示数据相关的装饰，注入真实前端脚本。
 
-设计稿在 design/prototype.html，每次改设计后重跑本脚本即可：
-    python tools/build_ui.py
+设计稿在 L:\\轻量工作\\图源录-界面原型-1440.html，每次改设计后重跑本脚本即可。
 """
 import re
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-SRC = ROOT / "design" / "prototype.html"
-OUT = ROOT / "app" / "ui" / "index.html"
+SRC = Path(r"L:\轻量工作\图源录-界面原型-1440.html")
+OUT = Path(__file__).resolve().parent.parent / "app" / "ui" / "index.html"
 
 OVERRIDE = """
 <style>
@@ -69,6 +67,19 @@ OVERRIDE = """
     background: #3f5f8f; box-shadow: 0 3px 0 #3f5f8f, 0 6px 0 #3f5f8f;
   }
   @keyframes sa-sweep { from { top: -2px; } to { top: 100%; } }
+  /* 建库进度条（只显示进度，不显示百分比） */
+  .prog {
+    display: inline-block; width: 96px; height: 6px; border-radius: 4px;
+    background: #22272e; overflow: hidden; vertical-align: middle;
+  }
+  .prog > i {
+    display: block; height: 100%; border-radius: 4px;
+    background: linear-gradient(90deg, #4b7fe0, #6ea8fe);
+    transition: width .35s ease;
+  }
+  /* 未建完的用橙色，完成的保持蓝色 */
+  .prog:not(.done) > i { background: linear-gradient(90deg, #d08a1e, #f0b455); }
+  td.status-cell { white-space: nowrap; }
 </style>
 """
 

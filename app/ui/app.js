@@ -424,6 +424,15 @@ function timeAgo(ts) {
   return md + " " + hm;
 }
 
+function humanSize(bytes) {
+  const n = Number(bytes) || 0;
+  if (n <= 0) return "—";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let i = 0, v = n;
+  while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+  return (v >= 100 ? Math.round(v) : v.toFixed(1)) + " " + units[i];
+}
+
 function renderSettings(s) {
   if (!s) return;
   $("#idxSummary").textContent = `${s.roots.length} 个位置 · ${s.total.toLocaleString()} 个文件 · 已建 ${s.ok.toLocaleString()}`;
@@ -435,13 +444,18 @@ function renderSettings(s) {
       ? job.root.toLowerCase() === r.path.toLowerCase()
       : r.indexed < r.files);
     const anim = isActive ? '<span class="scan-anim" title="正在扫描"></span>' : "";
+    // 状态改成进度条：只给视觉比例，不写百分比
+    const ratio = r.files > 0 ? Math.min(1, r.indexed / r.files) : 0;
+    const done = r.files > 0 && r.indexed >= r.files;
+    const bar = `<span class="prog ${done ? "done" : ""}" title="已建 ${r.indexed.toLocaleString()} / ${r.files.toLocaleString()} 个文件">`
+      + `<i style="width:${(ratio * 100).toFixed(1)}%"></i></span>`;
     return `
     <tr>
       <td class="p">${esc(r.path)}</td>
       <td class="num">${r.files.toLocaleString()}</td>
-      <td class="num">已建 ${r.indexed.toLocaleString()}</td>
+      <td class="num">${humanSize(r.bytes)}</td>
       <td class="num" title="${r.last_scan ? new Date(r.last_scan * 1000).toLocaleString() : "还没扫描过"}">${timeAgo(r.last_scan)}</td>
-      <td><span class="pill ${r.indexed === r.files ? "" : "warn"}">${r.indexed === r.files ? "已就绪" : "部分完成"}</span>${anim}</td>
+      <td class="status-cell">${bar}${anim}</td>
       <td class="ops"><button class="mini-btn" data-scan="${esc(r.path)}">扫描</button><button class="mini-btn danger" data-rm="${esc(r.path)}">移除</button></td>
     </tr>`;
   }).join("");

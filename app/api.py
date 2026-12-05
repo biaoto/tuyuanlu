@@ -154,13 +154,16 @@ class Api:
         s = db.stats(con)
         roots = []
         for r in self.settings["roots"]:
-            n = con.execute("SELECT COUNT(*) FROM docs WHERE path LIKE ?", (r + "%",)).fetchone()[0]
+            n, total_bytes = con.execute(
+                "SELECT COUNT(*), COALESCE(SUM(size),0) FROM docs WHERE path LIKE ?",
+                (r + "%",)).fetchone()
             okn = con.execute("SELECT COUNT(*) FROM docs WHERE status='ok' AND path LIKE ?", (r + "%",)).fetchone()[0]
             drive = os.path.splitdrive(r)[0] or r[:2]
             if drive not in _disk_cache:
                 _disk_cache[drive] = _query_disk(drive)
             last = db.get_meta(con, f"scan:{r}")
             roots.append({"path": r, "label": r, "files": n, "indexed": okn,
+                          "bytes": int(total_bytes or 0),
                           "disk": _disk_cache[drive],
                           "last_scan": float(last) if last else None})
         con.close()
