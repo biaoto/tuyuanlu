@@ -14,6 +14,11 @@ _api = Api()
 LAST_HIT = [time.time()]      # 最近一次界面请求时间，用于"空闲时建库"
 
 
+def get_api() -> Api:
+    """给 run.py 用：拿和服务共用的那个 Api 实例。"""
+    return _api
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "Tuyuanlu/0.1"
 

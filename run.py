@@ -106,14 +106,22 @@ def window_geometry(design_w=1440, design_h=900):
 
 
 def focus_existing_window() -> bool:
-    """已有窗口就直接切到前台，避免开出第二个窗口。"""
+    """已有可见窗口就切到前台；句柄隐藏/尺寸异常时返回 False，让调用方另开一个。"""
     try:
         import ctypes
         u = ctypes.windll.user32
         hwnd = u.FindWindowW(None, "图源录")
         if not hwnd:
             return False
-        u.ShowWindow(hwnd, 9)          # SW_RESTORE
+        if not u.IsWindowVisible(hwnd):
+            return False
+        rect = (ctypes.c_long * 4)()
+        if not u.GetWindowRect(hwnd, rect):
+            return False
+        w, h = rect[2] - rect[0], rect[3] - rect[1]
+        if w < 200 or h < 200:          # 最小化或尺寸异常
+            return False
+        u.ShowWindow(hwnd, 9)           # SW_RESTORE
         u.SetForegroundWindow(hwnd)
         return True
     except Exception:
@@ -136,7 +144,7 @@ def main():
             proc.wait()
         return 0
 
-    from app.server import start
+    from app.server import start, get_api
     srv, port = start(port)
     url = f"http://127.0.0.1:{port}/index.html"
     print(f"服务已启动: {url}", flush=True)
@@ -150,15 +158,46 @@ def main():
         except KeyboardInterrupt:
             pass
     else:
-        try:
-            proc.wait()
-        except KeyboardInterrupt:
-            pass
+        # 服务不跟着窗口一起死：窗口关掉后，30 秒没有请求才退出
+        from app.server import LAST_HIT
+        import threading
+        api = get_api()
+        stop = threading.Event()
+        while not stop.is_set():
+            time.sleep(1)
+            if proc.poll() is not None:
+                if time.time() - LAST_HIT[0] > 30:
+                    break
+            if api._quit.is_set():
+                break
 
     srv.shutdown()
     print("已退出", flush=True)
     return 0
 
 
+def show_error(msg: str):
+    """pythonw 下没有控制台，出错就弹个框，别静默退出。"""
+    try:
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(
+            None, f"{msg}\n\n详细日志：{LOG}", "图源录 启动失败", 0x10)
+    except Exception:
+        pass
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except SystemExit:
+        raise
+    except Exception:
+        import traceback
+        tb = traceback.format_exc()
+        try:
+            with open(LOG, "a", encoding="utf-8") as f:
+                f.write("\n" + tb + "\n")
+        except Exception:
+            pass
+        show_error(tb.strip().splitlines()[-1] if tb.strip() else "未知错误")
+        sys.exit(1)
